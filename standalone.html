@@ -1,0 +1,951 @@
+                    if (plData.length > 0) {
+                        const fobMap = new Map();
+                        const currencyMap = new Map();
+                        const htsMap = new Map(); // Store HTS codes<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Invoice Reconciliation Tool</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.3.2/papaparse.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gradient-to-br from-blue-50 to-indigo-100 min-h-screen p-8">
+    <div class="max-w-7xl mx-auto">
+        <div class="bg-white rounded-2xl shadow-xl p-8">
+            <div class="flex justify-between items-start mb-8">
+                <div>
+                    <h1 class="text-4xl font-bold text-gray-800 mb-2">Invoice Reconciliation Tool</h1>
+                    <p class="text-gray-600">Compare invoice files with master Excel data</p>
+                </div>
+                <button id="resetBtn" class="hidden bg-gray-600 text-white px-6 py-3 rounded-lg hover:bg-gray-700 transition font-semibold">Reset All</button>
+            </div>
+
+            <div id="errorBox" class="hidden bg-red-50 border border-red-200 rounded-lg p-4 mb-6">
+                <span class="text-red-700" id="errorText"></span>
+            </div>
+
+            <div class="grid md:grid-cols-2 gap-6 mb-6">
+                <div class="border-2 border-dashed border-indigo-300 rounded-xl p-6 bg-indigo-50">
+                    <h2 class="text-xl font-semibold text-gray-800 mb-2">Invoice Files</h2>
+                    <p class="text-sm text-gray-600 mb-4">Upload PDF, Excel, or CSV files (any filename)</p>
+                    <label class="cursor-pointer block">
+                        <input type="file" id="invoiceInput" multiple accept=".xlsx,.xls,.csv,.pdf" class="hidden">
+                        <div class="bg-white border-2 border-indigo-400 rounded-lg p-6 text-center hover:bg-indigo-50 transition">
+                            <p class="text-gray-700 font-medium">📁 Click to upload</p>
+                            <p class="text-sm text-gray-500 mt-1">PDF, Excel, or CSV files</p>
+                        </div>
+                    </label>
+                    <div id="invoiceFileList" class="mt-4"></div>
+                </div>
+
+                <div class="border-2 border-dashed border-green-300 rounded-xl p-6 bg-green-50">
+                    <h2 class="text-xl font-semibold text-gray-800 mb-2">Master Excel File</h2>
+                    <p class="text-sm text-gray-600 mb-4">PRODNOCOMPANY, STYLE, FOBCOST, SIZE, SHIPPEDQTY</p>
+                    <label class="cursor-pointer block">
+                        <input type="file" id="masterInput" accept=".xlsx,.xls" class="hidden">
+                        <div class="bg-white border-2 border-green-400 rounded-lg p-6 text-center hover:bg-green-50 transition">
+                            <p class="text-gray-700 font-medium">📁 Click to upload</p>
+                            <p class="text-sm text-gray-500 mt-1">Excel file</p>
+                        </div>
+                    </label>
+                    <div id="masterFileInfo" class="mt-4"></div>
+                </div>
+            </div>
+
+            <div id="processLog" class="hidden bg-gray-50 rounded-lg p-4 mb-6 max-h-40 overflow-y-auto">
+                <p class="text-sm font-semibold text-gray-700 mb-2">Process Log:</p>
+                <div id="logContent" class="text-xs text-gray-600 font-mono"></div>
+            </div>
+
+            <button id="reconcileBtn" disabled class="w-full bg-indigo-600 text-white font-semibold py-4 rounded-lg hover:bg-indigo-700 transition disabled:bg-gray-300 disabled:cursor-not-allowed text-lg mb-6">Reconcile Invoices</button>
+
+            <div id="resultsContainer" class="hidden bg-gray-50 rounded-xl p-6 mt-6">
+                <div class="flex justify-between items-center mb-6">
+                    <h2 class="text-2xl font-bold text-gray-800">Reconciliation Results</h2>
+                    <button onclick="exportResults()" class="bg-green-600 text-white px-6 py-3 rounded-lg hover:bg-green-700 transition font-semibold">📥 Export to Excel</button>
+                </div>
+                <div id="resultsContent" class="space-y-6"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let invoicesData = [];
+        let masterData = [];
+        let reconciliationResults = [];
+
+        const addLog = (msg) => {
+            const log = document.getElementById('logContent');
+            const p = document.createElement('p');
+            p.textContent = new Date().toLocaleTimeString() + ': ' + msg;
+            log.appendChild(p);
+            document.getElementById('processLog').classList.remove('hidden');
+        };
+
+        const showError = (msg) => {
+            document.getElementById('errorText').textContent = msg;
+            document.getElementById('errorBox').classList.remove('hidden');
+        };
+
+        const hideError = () => {
+            document.getElementById('errorBox').classList.add('hidden');
+        };
+
+        const normalizeValue = (val) => {
+            if (!val && val !== 0) return '';
+            return val.toString().toLowerCase().trim().replace(/\s+/g, ' ');
+        };
+
+        const normalizeStyle = (val) => {
+            if (!val && val !== 0) return '';
+            // Remove ALL spaces, commas, semicolons, and extra characters from style names
+            let cleaned = val.toString().trim();
+            // Remove all whitespace (spaces, tabs, newlines)
+            cleaned = cleaned.replace(/\s+/g, '');
+            // Remove commas and semicolons
+            cleaned = cleaned.replace(/[,;]/g, '');
+            return cleaned;
+        };
+
+        // Standardize size scales to match similar ones
+        const standardizeSize = (size) => {
+            if (!size) return '';
+            const normalized = normalizeValue(size).toLowerCase();
+            
+            // Remove 'M' suffix if present
+            const noM = normalized.replace(/m$/, '').replace(/month/g, '');
+            
+            // Size equivalence mapping
+            const sizeEquivalence = {
+                // 0-3 months group (all variations)
+                '0-3': '0-3', '0-3m': '0-3', '03m': '0-3', '0to3': '0-3', '0to3m': '0-3', '0 - 3': '0-3',
+                
+                // 3-6 months group (06-Mar, 3-6M, 45722, 3-6, 03/06/2025 are all equivalent)
+                '06-mar': '3-6', '3-6': '3-6', '3-6m': '3-6', '36m': '3-6', '3to6': '3-6', '3to6m': '3-6', 
+                '45722': '3-6', '03/06/2025': '3-6', '03/06': '3-6', '3 - 6': '3-6',
+                
+                // 6-9 months group (09-Jun, 6-9M, 45817, 6-9, 06/09/2025 are all equivalent)
+                '09-jun': '6-9', '6-9': '6-9', '6-9m': '6-9', '69m': '6-9', '6to9': '6-9', '6to9m': '6-9', 
+                '45817': '6-9', '06/09/2025': '6-9', '06/09': '6-9', '6 - 9': '6-9',
+                
+                // 9-12 months group (12-Sep, 9-12M, 45912, 9-12, 09/12/2025 are all equivalent)
+                '12-sep': '9-12', '9-12': '9-12', '9-12m': '9-12', '912m': '9-12', '9to12': '9-12', '9to12m': '9-12', 
+                '45912': '9-12', '09/12/2025': '9-12', '09/12': '9-12', '9 - 12': '9-12',
+                
+                // 12-18 months group (18-Dec, 12-18M, 46009, 12-18, 12/18/2025 are all equivalent)
+                '18-dec': '12-18', '12-18': '12-18', '12-18m': '12-18', '1218m': '12-18', '12to18': '12-18', '12to18m': '12-18', 
+                '46009': '12-18', '12/18/2025': '12-18', '12/18': '12-18', '12 - 18': '12-18',
+                
+                // 18-24 months group
+                '18-24': '18-24', '18-24m': '18-24', '1824m': '18-24', '18to24': '18-24', '18to24m': '18-24', '18 - 24': '18-24',
+                
+                // Numeric shoe/clothing sizes
+                '35': '35', '36': '36', '37': '37', '38': '38', '39': '39', '40': '40', '41': '41',
+                '42': '42', '43': '43', '44': '44', '45': '45', '46': '46', '47': '47', '48': '48'
+            };
+            
+            return sizeEquivalence[noM] || noM;
+        };
+
+        const findColumn = (row, names) => {
+            const keys = Object.keys(row);
+            for (const key of keys) {
+                const nk = key.toLowerCase().trim().replace(/\s+/g, '');
+                for (const name of names) {
+                    const nn = name.toLowerCase().trim().replace(/\s+/g, '');
+                    if (nk.includes(nn) || nn.includes(nk)) return key;
+                }
+            }
+            return null;
+        };
+
+        const parsePDF = async (file) => {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = async (e) => {
+                    try {
+                        const uint8Array = new Uint8Array(e.target.result);
+                        let text = '';
+                        
+                        for (let i = 0; i < uint8Array.length; i++) {
+                            if (uint8Array[i] >= 32 && uint8Array[i] <= 126) {
+                                text += String.fromCharCode(uint8Array[i]);
+                            } else if (uint8Array[i] === 10 || uint8Array[i] === 13) {
+                                text += '\n';
+                            }
+                        }
+                        
+                        const lines = text.split('\n').filter(line => line.trim().length > 3);
+                        const data = [];
+                        
+                        for (let i = 0; i < lines.length; i++) {
+                            const line = lines[i].trim();
+                            if (line.includes('obj') || line.includes('endobj') || line.includes('stream')) continue;
+                            
+                            const numberMatches = line.match(/[\d,]+\.?\d*/g);
+                            if (numberMatches && numberMatches.length >= 2) {
+                                const firstNumberIndex = line.search(/\d/);
+                                if (firstNumberIndex > 5) {
+                                    const productText = line.substring(0, firstNumberIndex).trim();
+                                    if (productText.length > 2) {
+                                        data.push({
+                                            'Product': productText,
+                                            'Size': '',
+                                            'Quantity': numberMatches[0]?.replace(/,/g, '') || '',
+                                            'Price': numberMatches[1]?.replace(/,/g, '') || ''
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        
+                        addLog('PDF parsed: ' + data.length + ' rows extracted');
+                        resolve({ invoice: data, isPDF: true });
+                    } catch (err) {
+                        reject(new Error('PDF parsing failed: ' + err.message));
+                    }
+                };
+                reader.onerror = reject;
+                reader.readAsArrayBuffer(file);
+            });
+        };
+
+        const parseExcel = (file) => {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    try {
+                        const data = new Uint8Array(e.target.result);
+                        const wb = XLSX.read(data, { type: 'array' });
+                        
+                        // Look for Invoice and Packing List tabs (flexible naming)
+                        const invTab = wb.SheetNames.find(n => /inv|invoice|ci/i.test(n));
+                        const plTab = wb.SheetNames.find(n => /pl|packing|pack/i.test(n));
+
+                        const result = {};
+                        
+                        if (invTab) {
+                            const sheet = wb.Sheets[invTab];
+                            let raw = XLSX.utils.sheet_to_json(sheet, { defval: '', raw: false, header: 1 });
+                            
+                            let hIdx = -1;
+                            for (let i = 0; i < Math.min(10, raw.length); i++) {
+                                if (!raw[i] || !raw[i].length) continue;
+                                const str = raw[i].join('|').toLowerCase();
+                                if (str.includes('po') || str.includes('product') || str.includes('fob')) {
+                                    hIdx = i;
+                                    break;
+                                }
+                            }
+                            
+                            if (hIdx >= 0) {
+                                const headers = raw[hIdx];
+                                const rows = raw.slice(hIdx + 1);
+                                result.invoice = rows.map(row => {
+                                    const obj = {};
+                                    headers.forEach((h, idx) => { if (h) obj[h] = row[idx] || ''; });
+                                    return obj;
+                                }).filter(r => Object.values(r).some(v => v !== ''));
+                            }
+                        }
+                        
+                        if (plTab) {
+                            const sheet = wb.Sheets[plTab];
+                            let raw = XLSX.utils.sheet_to_json(sheet, { defval: '', raw: false, header: 1 });
+                            
+                            let hIdx = -1;
+                            for (let i = 0; i < Math.min(10, raw.length); i++) {
+                                if (!raw[i] || !raw[i].length) continue;
+                                const str = raw[i].join('|').toLowerCase();
+                                if (str.includes('carton') || str.includes('destination') || str.includes('po')) {
+                                    hIdx = i;
+                                    break;
+                                }
+                            }
+                            
+                            if (hIdx >= 0) {
+                                const headers = raw[hIdx];
+                                const rows = raw.slice(hIdx + 1);
+                                result.packingList = rows.map(row => {
+                                    const obj = {};
+                                    headers.forEach((h, idx) => { if (h) obj[h] = row[idx] || ''; });
+                                    return obj;
+                                }).filter(r => Object.values(r).some(v => v !== ''));
+                            }
+                        }
+                        
+                        resolve(result);
+                    } catch (err) {
+                        reject(err);
+                    }
+                };
+                reader.onerror = reject;
+                reader.readAsArrayBuffer(file);
+            });
+        };
+
+        document.getElementById('invoiceInput').addEventListener('change', async (e) => {
+            hideError();
+            const files = Array.from(e.target.files);
+            invoicesData = [];
+            
+            for (const file of files) {
+                addLog('Processing ' + file.name);
+                try {
+                    const ext = file.name.split('.').pop().toLowerCase();
+                    let data;
+                    
+                    if (ext === 'pdf') {
+                        data = await parsePDF(file);
+                        invoicesData.push({ fileName: file.name, data, type: 'pdf' });
+                    } else if (ext === 'xlsx' || ext === 'xls') {
+                        data = await parseExcel(file);
+                        invoicesData.push({ fileName: file.name, data, type: 'excel' });
+                    } else if (ext === 'csv') {
+                        // Handle CSV later if needed
+                        addLog('CSV files: Please convert to Excel for better results');
+                    }
+                } catch (err) {
+                    showError('Error: ' + file.name + ' - ' + err.message);
+                }
+            }
+            
+            const list = document.getElementById('invoiceFileList');
+            list.innerHTML = '<p class="text-sm font-medium text-gray-700 mb-2">' + files.length + ' file(s)</p>';
+            files.forEach(f => {
+                const div = document.createElement('div');
+                div.className = 'text-sm bg-white rounded px-3 py-2 mb-1';
+                const icon = f.name.endsWith('.pdf') ? '📄' : '📊';
+                div.textContent = icon + ' ' + f.name;
+                list.appendChild(div);
+            });
+            
+            updateBtn();
+            document.getElementById('resetBtn').classList.remove('hidden');
+        });
+
+        document.getElementById('masterInput').addEventListener('change', async (e) => {
+            hideError();
+            const file = e.target.files[0];
+            if (!file) return;
+            
+            addLog('Loading master: ' + file.name);
+            try {
+                const data = new Uint8Array(await file.arrayBuffer());
+                const wb = XLSX.read(data, { type: 'array' });
+                const sheet = wb.Sheets[wb.SheetNames[0]];
+                masterData = XLSX.utils.sheet_to_json(sheet, { defval: '', raw: false });
+                
+                addLog('Master loaded: ' + masterData.length + ' rows');
+                
+                document.getElementById('masterFileInfo').innerHTML = 
+                    '<p class="text-sm font-medium text-gray-700 mb-2">Master file:</p>' +
+                    '<div class="text-sm bg-white rounded px-3 py-2">' + file.name + '</div>' +
+                    '<p class="text-xs text-gray-500 mt-2">' + masterData.length + ' rows</p>';
+            } catch (err) {
+                showError('Master error: ' + err.message);
+            }
+            
+            updateBtn();
+            document.getElementById('resetBtn').classList.remove('hidden');
+        });
+
+        const updateBtn = () => {
+            document.getElementById('reconcileBtn').disabled = !invoicesData.length || !masterData.length;
+        };
+
+        document.getElementById('reconcileBtn').addEventListener('click', reconcile);
+
+        document.getElementById('resetBtn').addEventListener('click', () => {
+            invoicesData = [];
+            masterData = [];
+            reconciliationResults = [];
+            document.getElementById('invoiceInput').value = '';
+            document.getElementById('masterInput').value = '';
+            document.getElementById('invoiceFileList').innerHTML = '';
+            document.getElementById('masterFileInfo').innerHTML = '';
+            document.getElementById('processLog').classList.add('hidden');
+            document.getElementById('logContent').innerHTML = '';
+            document.getElementById('resultsContainer').classList.add('hidden');
+            document.getElementById('resetBtn').classList.add('hidden');
+            hideError();
+            updateBtn();
+        });
+
+        function reconcile() {
+            hideError();
+            document.getElementById('logContent').innerHTML = '';
+            addLog('Starting reconciliation...');
+            
+            const allResults = [];
+            const htsMap = new Map(); // Store HTS codes by style
+            
+            // Size mapping: normalize different size formats to standard
+            const sizeMap = {
+                '2xl': 'xxl',
+                '3xl': 'xxxl',
+                '4xl': 'xxxxl',
+                '5xl': 'xxxxxl'
+            };
+            
+            const normalizeSizeForMatching = (size) => {
+                const s = normalizeValue(size);
+                return sizeMap[s] || s;
+            };
+            
+            // Build master map for size lookup per style
+            const masterSizesByStyle = new Map();
+            masterData.forEach(row => {
+                const sCol = findColumn(row, ['style']);
+                const szCol = findColumn(row, ['size']);
+                if (sCol && szCol && row[sCol]) {
+                    const style = normalizeStyle(row[sCol]).toLowerCase(); // Remove spaces
+                    if (!masterSizesByStyle.has(style)) {
+                        masterSizesByStyle.set(style, new Set());
+                    }
+                    const size = normalizeValue(row[szCol]);
+                    if (size) {
+                        masterSizesByStyle.get(style).add(size);
+                    }
+                }
+            });
+            
+            addLog('Master size mapping created for ' + masterSizesByStyle.size + ' styles');
+            
+            // Build master map for PDF matching
+            const masterStyleMap = new Map();
+            masterData.forEach(row => {
+                const sCol = findColumn(row, ['style']);
+                if (sCol && row[sCol]) {
+                    const style = normalizeStyle(row[sCol]).toLowerCase(); // Remove spaces
+                    if (!masterStyleMap.has(style)) {
+                        masterStyleMap.set(style, []);
+                    }
+                    masterStyleMap.get(style).push(row);
+                }
+            });
+            masterData.forEach(row => {
+                const sCol = findColumn(row, ['style']);
+                if (sCol && row[sCol]) {
+                    const style = normalizeValue(row[sCol]);
+                    if (!masterStyleMap.has(style)) {
+                        masterStyleMap.set(style, []);
+                    }
+                    masterStyleMap.get(style).push(row);
+                }
+            });
+            
+            invoicesData.forEach((invFile, fileIndex) => {
+                addLog('========================================');
+                addLog('Processing file ' + (fileIndex + 1) + ' of ' + invoicesData.length + ': ' + invFile.fileName);
+                addLog('========================================');
+                const results = [];
+                let items = [];
+                
+                // Handle PDF files
+                if (invFile.type === 'pdf') {
+                    const pdfData = invFile.data.invoice || [];
+                    addLog('PDF file detected - using exact match with master data');
+                    
+                    pdfData.forEach(row => {
+                        const product = row['Product'] || '';
+                        const qty = row['Quantity'] || '';
+                        const price = row['Price'] || '';
+                        
+                        // EXACT match only - no fuzzy matching
+                        const normalizedProduct = normalizeValue(product);
+                        let matched = false;
+                        
+                        for (const [style, masterRows] of masterStyleMap) {
+                            if (normalizedProduct === style) {
+                                // Exact match found
+                                masterRows.forEach(mRow => {
+                                    const szCol = findColumn(mRow, ['size']);
+                                    items.push({
+                                        po: '',
+                                        productId: product,
+                                        size: szCol ? mRow[szCol] : '',
+                                        qty: qty,
+                                        fob: price
+                                    });
+                                });
+                                matched = true;
+                                break;
+                            }
+                        }
+                        
+                        if (!matched) {
+                            // No exact match - add as is
+                            items.push({
+                                po: '',
+                                productId: product,
+                                size: '',
+                                qty: qty,
+                                fob: price
+                            });
+                        }
+                    });
+                } else {
+                    // Handle Excel files
+                    const invData = invFile.data.invoice || [];
+                    const plData = invFile.data.packingList || [];
+                    
+                    if (plData.length > 0) {
+                        const fobMap = new Map(); // Key: "PO_STYLE"
+                        const currencyMap = new Map();
+                        let currency = 'USD';
+                        
+                        addLog('Invoice tab has ' + invData.length + ' rows');
+                        if (invData.length > 0) {
+                            addLog('Invoice First Row Columns: ' + Object.keys(invData[0]).join(', '));
+                        }
+                        
+                        invData.forEach((row, idx) => {
+                            const poCol = findColumn(row, ['po #', 'po#', 'po', 'po number']);
+                            const pCol = findColumn(row, ['product id', 'productid', 'product', 'style']);
+                            const fCol = findColumn(row, ['fob per unit (usd)', 'fob per unit', 'fob', 'unit price', 'price']);
+                            
+                            if (idx === 0) {
+                                addLog('Invoice Columns Found: PO="' + poCol + '" Product="' + pCol + '" FOB="' + fCol + '"');
+                                if (fCol && fCol.includes('(') && fCol.includes(')')) {
+                                    const match = fCol.match(/\(([^)]+)\)/);
+                                    if (match) {
+                                        currency = match[1];
+                                        addLog('Currency detected: ' + currency);
+                                    }
+                                }
+                            }
+                            
+                            if (pCol && fCol && row[pCol]) {
+                                const fobValue = row[fCol];
+                                const cleanStyle = normalizeStyle(row[pCol]);
+                                const po = row[poCol] ? normalizeValue(row[poCol]) : '';
+                                
+                                // Map by PO + Style for better accuracy
+                                const key = po + '_' + cleanStyle.toLowerCase();
+                                fobMap.set(key, fobValue);
+                                currencyMap.set(key, currency);
+                                
+                                // Also map by just style (fallback)
+                                fobMap.set(cleanStyle.toLowerCase(), fobValue);
+                                currencyMap.set(cleanStyle.toLowerCase(), currency);
+                                
+                                if (idx < 2) {
+                                    addLog('FOB Map: PO=' + po + ' Style=' + row[pCol] + ' (cleaned: ' + cleanStyle + ') = ' + fobValue + ' ' + currency);
+                                }
+                            }
+                        });
+                        
+                        addLog('FOB Map created with ' + fobMap.size + ' products');
+                        
+                        // All possible size columns including baby/toddler sizes and numeric sizes
+                        const sizes = ['OS', 'XSS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', '2XL', '3XL', 
+                                       '2T', '3T', '4T', '5T', '6T', '7T', '8T',
+                                       '0-3M', '3-6M', '6-9M', '9-12M', '12-18M', '18-24M', '24M',
+                                       'NB', 'NEWBORN', 'INFANT', 'TODDLER',
+                                       '35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45', '46', '47', '48'];
+                        
+                        // Helper to extract size from column name (handles "S 6", "L 10", "0 - 3", "06-Mar", dates, etc.)
+                        const extractSize = (colName) => {
+                            const col = colName.toUpperCase().trim();
+                            
+                            // First check if it's an exact match with standard sizes
+                            for (const size of sizes) {
+                                if (col === size || col.startsWith(size + ' ') || col.startsWith(size + '/')) {
+                                    return size;
+                                }
+                            }
+                            
+                            // Check for date formats and special patterns
+                            const normalized = normalizeValue(colName).toLowerCase();
+                            
+                            // Check date patterns (03/06/2025, 06/09/2025, etc.)
+                            if (normalized.includes('/')) {
+                                const parts = normalized.split('/');
+                                if (parts.length >= 2) {
+                                    const key = parts[0] + '/' + parts[1];
+                                    const dateMap = {
+                                        '03/06': '0-3', '0/3': '0-3',
+                                        '06/09': '6-9', '6/9': '6-9',
+                                        '09/12': '9-12', '9/12': '9-12',
+                                        '12/18': '12-18'
+                                    };
+                                    if (dateMap[key]) return dateMap[key];
+                                }
+                            }
+                            
+                            // Check month-day patterns (06-Mar, 09-Jun, 12-Sep, 18-Dec)
+                            const monthMap = {
+                                '06-mar': '3-6', '09-jun': '6-9', '12-sep': '9-12', '18-dec': '12-18'
+                            };
+                            if (monthMap[normalized]) return monthMap[normalized];
+                            
+                            // Check for "0 - 3", "3 - 6" patterns with spaces
+                            const spacePattern = normalized.replace(/\s+/g, '');
+                            if (spacePattern === '0-3') return '0-3';
+                            if (spacePattern === '3-6') return '3-6';
+                            if (spacePattern === '6-9') return '6-9';
+                            if (spacePattern === '9-12') return '9-12';
+                            if (spacePattern === '12-18') return '12-18';
+                            if (spacePattern === '18-24') return '18-24';
+                            
+                            // Check numeric sizes (35, 36, 37, etc.)
+                            if (/^\d+$/.test(col)) {
+                                return col;
+                            }
+                            
+                            return null;
+                        };
+                        
+                        addLog('Packing List has ' + plData.length + ' rows');
+                        if (plData.length > 0) {
+                            addLog('PL First Row Columns: ' + Object.keys(plData[0]).join(', '));
+                        }
+                        
+                        plData.forEach((row, rowIdx) => {
+                            const poCol = findColumn(row, ['po #', 'po#', 'po', 'po number']);
+                            const pCol = findColumn(row, ['product id', 'productid', 'product', 'style']);
+                            const htsCol = findColumn(row, ['hts code', 'hs code', 'htscode', 'hscode', 'hts', 'hs']);
+                            
+                            if (rowIdx === 0) {
+                                addLog('PL Columns Found: PO="' + poCol + '" Product="' + pCol + '" HTS="' + htsCol + '"');
+                                addLog('All Column Names: ' + Object.keys(row).join(' | '));
+                            }
+                            
+                            const po = row[poCol] ? normalizeValue(row[poCol]) : '';
+                            const rawPid = row[pCol] || '';
+                            const pid = normalizeStyle(rawPid); // Remove ALL spaces
+                            const hts = row[htsCol] || '';
+                            
+                            // Store HTS code for this style
+                            if (hts) {
+                                htsMap.set(pid.toLowerCase(), hts);
+                                htsMap.set(normalizeValue(rawPid), hts);
+                            }
+                            
+                            // Debug: Log if style had spaces
+                            if (rawPid !== pid && rowIdx < 5) {
+                                addLog('CLEANED STYLE: "' + rawPid + '" → "' + pid + '" HTS: ' + hts);
+                            }
+                            
+                            // Try to get FOB by PO+Style first, then fallback to just Style
+                            const poStyleKey = po + '_' + pid.toLowerCase();
+                            let fob = fobMap.get(poStyleKey) || fobMap.get(pid.toLowerCase()) || '';
+                            let curr = currencyMap.get(poStyleKey) || currencyMap.get(pid.toLowerCase()) || currency;
+                            
+                            // Get valid sizes for this style from master
+                            const validSizes = masterSizesByStyle.get(pid.toLowerCase()) || new Set();
+                            
+                            if (rowIdx < 2) {
+                                addLog('PL Row ' + (rowIdx+1) + ': PO=' + po + ' Product="' + rawPid + '" (cleaned: "' + pid + '") FOB=' + fob + ' ' + curr);
+                                if (validSizes.size > 0) {
+                                    addLog('  Valid sizes: ' + Array.from(validSizes).join(', '));
+                                }
+                            }
+                            
+                            // Special debug for Size S and L
+                            if (rowIdx < 3) {
+                                const sVal = row['S'];
+                                const lVal = row['L'];
+                                if (sVal !== undefined) {
+                                    addLog('  DEBUG Size S column value: "' + sVal + '" (type: ' + typeof sVal + ')');
+                                }
+                                if (lVal !== undefined) {
+                                    addLog('  DEBUG Size L column value: "' + lVal + '" (type: ' + typeof lVal + ')');
+                                }
+                            }
+                            
+                            Object.keys(row).forEach(col => {
+                                const colValue = row[col];
+                                if (!colValue || colValue === '' || colValue === '0') return;
+                                
+                                // Extract size from column name (handles "S 6", "L 10", etc.)
+                                const extractedSize = extractSize(col);
+                                if (!extractedSize) return; // Not a size column
+                                
+                                // Parse quantity - STRICT validation
+                                const colValueStr = colValue.toString().trim();
+                                const numQty = parseFloat(colValueStr);
+                                
+                                // Skip if not a valid number
+                                if (isNaN(numQty)) return;
+                                
+                                // Skip if too large (Excel error/date)
+                                if (numQty > 10000) {
+                                    if (rowIdx < 5) {
+                                        addLog('SKIPPED: Style ' + pid + ' Col "' + col + '" value=' + numQty + ' (>10000)');
+                                    }
+                                    return;
+                                }
+                                
+                                // Skip if zero or negative
+                                if (numQty <= 0) return;
+                                
+                                // Skip if it has weird decimals that suggest Excel formula error
+                                const hasWeirdDecimals = (numQty % 1 !== 0) && (Math.abs(numQty - Math.round(numQty)) > 0.01);
+                                if (hasWeirdDecimals && numQty > 50) {
+                                    if (rowIdx < 5) {
+                                        addLog('SKIPPED: Style ' + pid + ' Col "' + col + '" value=' + numQty + ' (weird decimal)');
+                                    }
+                                    return;
+                                }
+                                
+                                let qty = numQty;
+                                const colNormalized = normalizeValue(extractedSize);
+                                
+                                // Debug logging for S and L columns
+                                if ((extractedSize === 'S' || extractedSize === 'L') && rowIdx < 3) {
+                                    addLog('  Processing Size ' + extractedSize + ' col="' + col + '" value=' + qty + ' for style ' + pid);
+                                }
+                                
+                                // Check if this size is valid for this style
+                                if (validSizes.size === 0 || validSizes.has(colNormalized) || validSizes.has(normalizeSizeForMatching(extractedSize))) {
+                                    items.push({ 
+                                        po, 
+                                        productId: pid, 
+                                        size: extractedSize, 
+                                        qty: qty.toString(), 
+                                        fob: fob + ' ' + curr,
+                                        sourceFile: invFile.fileName 
+                                    });
+                                    if (items.length <= 8 || extractedSize === 'S' || extractedSize === 'L') {
+                                        addLog('ADDED: ' + pid + ' Size:' + extractedSize + ' Qty:' + qty + ' from col "' + col + '"');
+                                    }
+                                }
+                            });
+                        });
+                    }
+                }
+                
+                // Aggregate
+                const agg = new Map();
+                items.forEach(item => {
+                    const key = normalizeValue(item.po) + '_' + normalizeValue(item.productId) + '_' + normalizeValue(item.size);
+                    if (agg.has(key)) {
+                        const ex = agg.get(key);
+                        const eq = parseFloat(normalizeValue(ex.qty).replace(/[^0-9.-]/g, '')) || 0;
+                        const nq = parseFloat(normalizeValue(item.qty).replace(/[^0-9.-]/g, '')) || 0;
+                        ex.qty = (eq + nq).toString();
+                    } else {
+                        agg.set(key, { ...item });
+                    }
+                });
+                
+                const final = Array.from(agg.values());
+                addLog('Aggregated to ' + final.length + ' items');
+                
+                // Log first 3 invoice items
+                if (final.length > 0) {
+                    addLog('--- INVOICE DATA (first 3) ---');
+                    final.slice(0, 3).forEach((item, idx) => {
+                        addLog((idx+1) + '. File:' + item.sourceFile + ' PO:' + item.po + ' Style:' + item.productId + ' Size:' + item.size + ' Qty:' + item.qty + ' FOB:' + item.fob);
+                    });
+                }
+                
+                // Master map - use PO + Style + Size for accurate matching
+                const mMap = new Map();
+                const masterByPOStyleSize = new Map(); // PO + Style + Size (most accurate)
+                const masterByStyleSize = new Map();   // Style + Size only (fallback)
+                
+                masterData.forEach(row => {
+                    const sCol = findColumn(row, ['style']);
+                    const szCol = findColumn(row, ['size']);
+                    const fCol = findColumn(row, ['fobcost', 'fob']);
+                    const qCol = findColumn(row, ['shippedqty', 'shipped', 'quantity', 'qty']);
+                    const pnCol = findColumn(row, ['prodnocompany', 'prodno', 'po']);
+                    
+                    const po = normalizeValue(row[pnCol]);
+                    const s = normalizeStyle(row[sCol]).toLowerCase();
+                    const sz = standardizeSize(row[szCol]); // Use standardized size
+                    
+                    const masterRecord = {
+                        prodNoCompany: row[pnCol] || '',
+                        style: row[sCol] || '',
+                        fobCost: row[fCol] || '',
+                        size: row[szCol] || '',
+                        shippedQty: row[qCol] || ''
+                    };
+                    
+                    // Store with PO (highest priority)
+                    const keyWithPO = po + '_' + s + '_' + sz;
+                    masterByPOStyleSize.set(keyWithPO, masterRecord);
+                    
+                    // Store without PO (fallback only if PO match doesn't exist)
+                    const keyWithoutPO = s + '_' + sz;
+                    if (!masterByStyleSize.has(keyWithoutPO)) {
+                        masterByStyleSize.set(keyWithoutPO, masterRecord);
+                    }
+                });
+                
+                addLog('Master map created: ' + masterByPOStyleSize.size + ' entries with PO+Style+Size');
+                addLog('Master fallback map: ' + masterByStyleSize.size + ' entries with Style+Size only');
+                
+                addLog('Master map created: ' + mMap.size + ' items');
+                
+                // Log first 3 master items
+                if (mMap.size > 0) {
+                    addLog('--- MASTER DATA (first 3) ---');
+                    let count = 0;
+                    for (const [key, val] of mMap) {
+                        if (count < 3) {
+                            addLog((count+1) + '. Key:' + key + ' Style:' + val.style + ' Size:' + val.size + ' Qty:' + val.shippedQty + ' FOB:' + val.fobCost);
+                            count++;
+                        }
+                    }
+                }
+                
+                // Compare - ALWAYS try PO matching first
+                final.forEach(item => {
+                    if (!item.productId) return;
+                    
+                    const invPO = normalizeValue(item.po);
+                    const s = normalizeStyle(item.productId).toLowerCase();
+                    const sz = standardizeSize(item.size); // Use standardized size
+                    
+                    // PRIORITY 1: Match by PO + Style + Size (most accurate)
+                    const keyWithPO = invPO + '_' + s + '_' + sz;
+                    let mItem = masterByPOStyleSize.get(keyWithPO);
+                    let matchType = 'PO+Style+Size';
+                    
+                    // PRIORITY 2: If no PO match, try Style + Size only
+                    if (!mItem) {
+                        const keyWithoutPO = s + '_' + sz;
+                        mItem = masterByStyleSize.get(keyWithoutPO);
+                        matchType = 'Style+Size (no PO match)';
+                    }
+                    
+                    if (results.length < 3) {
+                        addLog('MATCHING: Invoice PO="' + item.po + '" Style="' + item.productId + '" Size="' + item.size + '" (standardized: "' + sz + '")');
+                        addLog('  → Match type: ' + matchType);
+                        if (mItem) {
+                            addLog('  → Master found: PO="' + mItem.prodNoCompany + '" Style="' + mItem.style + '" Size="' + mItem.size + '" Qty="' + mItem.shippedQty + '"');
+                        } else {
+                            addLog('  → NOT FOUND in master');
+                        }
+                    }
+                    
+                    const issues = [];
+                    let status = 'Matched';
+                    
+                    if (!mItem) {
+                        issues.push('Not found in master');
+                        status = 'Missing';
+                        addLog('NOT FOUND: ' + item.productId + ' Size:' + item.size);
+                    } else {
+                        // Log first 3 comparisons
+                        if (results.length < 3) {
+                            addLog('Comparing: ' + item.productId + ' Size:' + item.size + ' (normalized:' + sz + ') - InvFOB:' + item.fob + ' MasFOB:' + mItem.fobCost + ' InvQty:' + item.qty + ' MasQty:' + mItem.shippedQty);
+                        }
+                        
+                        const iFob = parseFloat(normalizeValue(item.fob).replace(/[^0-9.-]/g, ''));
+                        const mFob = parseFloat(normalizeValue(mItem.fobCost).replace(/[^0-9.-]/g, ''));
+                        
+                        if (!isNaN(iFob) && !isNaN(mFob) && Math.abs(iFob - mFob) > 0.01) {
+                            issues.push('FOB mismatch (Inv:' + item.fob + ' Mas:' + mItem.fobCost + ')');
+                            status = 'Issue';
+                            addLog('FOB MISMATCH: ' + item.productId + ' Inv:' + iFob + ' Mas:' + mFob);
+                        }
+                        
+                        const iQty = parseFloat(normalizeValue(item.qty).replace(/[^0-9.-]/g, ''));
+                        const mQty = parseFloat(normalizeValue(mItem.shippedQty).replace(/[^0-9.-]/g, ''));
+                        
+                        if (!isNaN(iQty) && !isNaN(mQty) && Math.abs(iQty - mQty) > 0.01) {
+                            issues.push('Qty mismatch (Inv:' + item.qty + ' Mas:' + mItem.shippedQty + ')');
+                            status = 'Issue';
+                            addLog('QTY MISMATCH: ' + item.productId + ' Inv:' + iQty + ' Mas:' + mQty);
+                        }
+                    }
+                    
+                    results.push({
+                        SOURCE_FILE: item.sourceFile || invFile.fileName,
+                        PRODNOCOMPANY: item.po,
+                        STYLE: item.productId,
+                        HTS_CODE: htsMap.get(normalizeStyle(item.productId).toLowerCase()) || 
+                                  htsMap.get(normalizeValue(item.productId)) || 
+                                  htsMap.get(item.productId.toLowerCase()) || '',
+                        SIZE: item.size,
+                        FOBCOST: item.fob,
+                        SHIPPEDQTY: item.qty,
+                        MASTER_FOBCOST: mItem?.fobCost || '',
+                        MASTER_SHIPPEDQTY: mItem?.shippedQty || '',
+                        STATUS: status,
+                        ISSUES: issues.join(', ') || 'Good'
+                    });
+                });
+                
+                allResults.push({ fileName: invFile.fileName, results });
+                addLog('✓ Done: ' + results.length + ' items');
+            });
+            
+            reconciliationResults = allResults;
+            displayResults();
+        }
+
+        function displayResults() {
+            const cont = document.getElementById('resultsContainer');
+            const content = document.getElementById('resultsContent');
+            cont.classList.remove('hidden');
+            
+            let html = '<div class="space-y-6">';
+            
+            reconciliationResults.forEach(fr => {
+                const issues = fr.results.filter(r => r.STATUS !== 'Matched').length;
+                const matched = fr.results.filter(r => r.STATUS === 'Matched').length;
+                
+                html += '<div class="bg-white rounded-lg border-2 p-6">' +
+                    '<h3 class="font-bold text-lg mb-4">' + fr.fileName + '</h3>' +
+                    '<div class="flex gap-6 mb-4 text-sm">' +
+                    '<span class="text-green-600 font-medium">✓ ' + matched + '</span>' +
+                    (issues > 0 ? '<span class="text-red-600 font-medium">✗ ' + issues + '</span>' : '') +
+                    '<span class="text-gray-600">Total: ' + fr.results.length + '</span></div>' +
+                    '<div class="overflow-x-auto"><table class="w-full text-sm">' +
+                    '<thead class="bg-gray-100"><tr>' +
+                    '<th class="px-3 py-2 text-left">SOURCE FILE</th>' +
+                    '<th class="px-3 py-2 text-left">PO#</th><th class="px-3 py-2 text-left">STYLE</th>' +
+                    '<th class="px-3 py-2 text-left">SIZE</th><th class="px-3 py-2 text-left">FOB</th>' +
+                    '<th class="px-3 py-2 text-left">QTY</th><th class="px-3 py-2 text-left">STATUS</th>' +
+                    '<th class="px-3 py-2 text-left">ISSUES</th></tr></thead><tbody>';
+                
+                fr.results.slice(0, 100).forEach(r => {
+                    const bg = r.STATUS === 'Matched' ? 'bg-green-50' : 'bg-red-50';
+                    html += '<tr class="border-t ' + bg + '">' +
+                        '<td class="px-3 py-2 text-xs">' + r.SOURCE_FILE + '</td>' +
+                        '<td class="px-3 py-2">' + r.PRODNOCOMPANY + '</td>' +
+                        '<td class="px-3 py-2">' + r.STYLE + '</td>' +
+                        '<td class="px-3 py-2">' + r.HTS_CODE + '</td>' +
+                        '<td class="px-3 py-2">' + r.SIZE + '</td>' +
+                        '<td class="px-3 py-2">' + r.FOBCOST + '</td>' +
+                        '<td class="px-3 py-2">' + r.SHIPPEDQTY + '</td>' +
+                        '<td class="px-3 py-2">' + (r.STATUS === 'Matched' ? '<span class="text-green-700 font-medium">Good</span>' : '<span class="text-red-700 font-medium">' + r.STATUS + '</span>') + '</td>' +
+                        '<td class="px-3 py-2 text-xs">' + r.ISSUES + '</td></tr>';
+                });
+                
+                html += '</tbody></table></div></div>';
+            });
+            
+            html += '</div></div>';
+            content.innerHTML = html;
+        }
+
+        function exportResults() {
+            const wb = XLSX.utils.book_new();
+            
+            reconciliationResults.forEach(fr => {
+                const ws = [['SOURCE_FILE', 'PRODNOCOMPANY', 'STYLE', 'HTS_CODE', 'SIZE', 'FOBCOST', 'SHIPPEDQTY', 'MASTER_FOBCOST', 'MASTER_SHIPPEDQTY', 'STATUS', 'ISSUES']];
+                
+                fr.results.forEach(r => {
+                    ws.push([r.SOURCE_FILE, r.PRODNOCOMPANY, r.STYLE, r.HTS_CODE, r.SIZE, r.FOBCOST, r.SHIPPEDQTY, r.MASTER_FOBCOST, r.MASTER_SHIPPEDQTY, r.STATUS, r.ISSUES]);
+                });
+                
+                const sheet = XLSX.utils.aoa_to_sheet(ws);
+                const name = fr.fileName.substring(0, 30).replace(/[^a-zA-Z0-9]/g, '_');
+                XLSX.utils.book_append_sheet(wb, sheet, name);
+            });
+            
+            XLSX.writeFile(wb, 'Invoice_Reconciliation_Results.xlsx');
+        }
+    </script>
+</body>
+</html>
